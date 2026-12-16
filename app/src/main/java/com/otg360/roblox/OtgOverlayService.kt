@@ -289,7 +289,9 @@ class OtgOverlayService : Service() {
             mouseBridge = IMouseBridge.Stub.asInterface(service)
             try {
                 mouseBridge?.startMonitor(screenW * 0.5f, screenH * 0.5f, 180f)
+                startStatusPolling()
             } catch (e: Exception) {
+                tvBubbleStatus.text = "Lỗi kết nối: ${e.message}"
                 e.printStackTrace()
             }
         }
@@ -299,8 +301,30 @@ class OtgOverlayService : Service() {
         }
     }
 
+    private val statusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val statusRunnable = object : Runnable {
+        override fun run() {
+            if (!isCaptureEnabled) return
+            try {
+                val st = mouseBridge?.debugStatus ?: "Đang nối Shizuku..."
+                tvBubbleStatus.text = "OTG 360: $st"
+            } catch (_: Exception) {}
+            statusHandler.postDelayed(this, 400L)
+        }
+    }
+
+    private fun startStatusPolling() {
+        statusHandler.removeCallbacks(statusRunnable)
+        statusHandler.post(statusRunnable)
+    }
+
     private fun startNativeShizukuMouseWarp() {
-        if (!useShizuku) return
+        if (!useShizuku) {
+            tvBubbleStatus.text = "OTG 360: Chưa bật Shizuku!"
+            return
+        }
+        tvBubbleStatus.text = "OTG 360: Đang nối Shizuku..."
+        startStatusPolling()
         try {
             if (mouseBridge != null) {
                 mouseBridge?.startMonitor(screenW * 0.5f, screenH * 0.5f, 180f)
@@ -313,6 +337,7 @@ class OtgOverlayService : Service() {
     }
 
     private fun stopNativeShizukuMouseWarp() {
+        statusHandler.removeCallbacks(statusRunnable)
         try {
             mouseBridge?.stopMonitor()
         } catch (_: Exception) {}

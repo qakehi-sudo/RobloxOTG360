@@ -19,6 +19,8 @@ class MouseUserService : IMouseBridge.Stub() {
     @Volatile
     private var running = false
     private var monitorThread: Thread? = null
+    @Volatile
+    private var debugStatus = "Đang khởi tạo..."
 
     @Volatile
     private var centerX = 960f
@@ -112,10 +114,17 @@ class MouseUserService : IMouseBridge.Stub() {
         running = true
         findMouseDeviceId()
 
+        debugStatus = "Đang tìm chuột..."
         monitorThread = Thread {
-            val devPath = findMouseEventDevice() ?: return@Thread
+            val devPath = findMouseEventDevice()
+            if (devPath == null) {
+                debugStatus = "Không thấy chuột (/dev/input)"
+                return@Thread
+            }
+            debugStatus = "Mở: $devPath"
             try {
                 FileInputStream(devPath).use { fis ->
+                    debugStatus = "Đang nghe: $devPath"
                     // struct input_event trên Android arm64 = 24 bytes (16B timeval + 2B type + 2B code + 4B value)
                     val buf = ByteArray(24)
                     val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
@@ -142,6 +151,7 @@ class MouseUserService : IMouseBridge.Stub() {
                         if (type == 1 && code == 273) { // EV_KEY, BTN_RIGHT (0x111 = 273)
                             if (value == 1) {
                                 rightHeld = true
+                                debugStatus = "Đang giữ chuột phải"
                                 accX = 0f
                                 accY = 0f
                                 pendingDx = 0f
@@ -169,6 +179,7 @@ class MouseUserService : IMouseBridge.Stub() {
                     }
                 }
             } catch (e: Exception) {
+                debugStatus = "Lỗi: ${e.javaClass.simpleName}: ${e.message}"
                 e.printStackTrace()
             }
         }.apply { start() }
@@ -190,9 +201,12 @@ class MouseUserService : IMouseBridge.Stub() {
         System.exit(0)
     }
 
+    override fun getDebugStatus(): String = debugStatus
+
     private fun warpMouseBackToCenter() {
         val cx = centerX
         val cy = centerY
+        debugStatus = "Đã đưa về tâm!"
         // 1. Nhả chuột phải tại vị trí hiện tại
         injectMouseEvent(MotionEvent.ACTION_BUTTON_RELEASE, cx, cy, 0, MotionEvent.BUTTON_SECONDARY)
         injectMouseEvent(MotionEvent.ACTION_UP, cx, cy, 0, 0)
