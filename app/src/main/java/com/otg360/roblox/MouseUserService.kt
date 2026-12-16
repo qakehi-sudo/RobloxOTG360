@@ -73,7 +73,7 @@ class MouseUserService : IMouseBridge.Stub() {
                 var pendingDx = 0f
                 var pendingDy = 0f
 
-                var line: String?
+                var line: String? = null
                 while (running && reader.readLine().also { line = it } != null) {
                     val l = line ?: continue
                     if (l.contains("BTN_RIGHT")) {
@@ -89,7 +89,7 @@ class MouseUserService : IMouseBridge.Stub() {
                             accY = 0f
                         }
                     } else if (rightHeld && l.contains("EV_REL")) {
-                        val parts = l.trim().split(Regex("\s+"))
+                        val parts = l.trim().split(Regex(" +"))
                         if (parts.size >= 4) {
                             val code = parts[parts.size - 2]
                             val hexVal = parts[parts.size - 1]
