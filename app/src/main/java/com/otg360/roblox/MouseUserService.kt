@@ -7,8 +7,11 @@ import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
 import java.io.BufferedReader
+import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.lang.reflect.Method
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.hypot
 
 class MouseUserService : IMouseBridge.Stub() {
@@ -16,7 +19,6 @@ class MouseUserService : IMouseBridge.Stub() {
     @Volatile
     private var running = false
     private var monitorThread: Thread? = null
-    private var geteventProcess: Process? = null
 
     @Volatile
     private var centerX = 960f
@@ -28,9 +30,11 @@ class MouseUserService : IMouseBridge.Stub() {
     private var inputManagerObj: Any? = null
     private var injectMethod: Method? = null
     private var downTime: Long = 0L
+    private var mouseDeviceId: Int = 0
 
     init {
         initInputManager()
+        findMouseDeviceId()
     }
 
     @SuppressLint("PrivateApi")
@@ -52,65 +56,115 @@ class MouseUserService : IMouseBridge.Stub() {
         }
     }
 
+    private fun findMouseDeviceId() {
+        try {
+            for (id in InputDevice.getDeviceIds()) {
+                val dev = InputDevice.getDevice(id) ?: continue
+                if ((dev.sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+                    mouseDeviceId = id
+                    break
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun findMouseEventDevice(): String? {
+        try {
+            val pb = ProcessBuilder("/system/bin/getevent", "-pl")
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val reader = BufferedReader(InputStreamReader(proc.inputStream))
+            var currentDev: String? = null
+            var hasRelX = false
+            var hasBtnRight = false
+            var line: String? = null
+            while (reader.readLine().also { line = it } != null) {
+                val l = line ?: continue
+                if (l.startsWith("add device")) {
+                    if (currentDev != null && hasRelX && hasBtnRight) {
+                        proc.destroy()
+                        return currentDev
+                    }
+                    val idx = l.indexOf("/dev/input/event")
+                    currentDev = if (idx >= 0) l.substring(idx).trim() else null
+                    hasRelX = false
+                    hasBtnRight = false
+                } else if (l.contains("REL_X")) {
+                    hasRelX = true
+                } else if (l.contains("BTN_RIGHT")) {
+                    hasBtnRight = true
+                }
+            }
+            if (currentDev != null && hasRelX && hasBtnRight) {
+                return currentDev
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return null
+    }
+
     override fun startMonitor(centerX: Float, centerY: Float, maxRadius: Float) {
         this.centerX = centerX
         this.centerY = centerY
         this.maxRadius = maxRadius
         if (running) return
         running = true
+        findMouseDeviceId()
 
         monitorThread = Thread {
+            val devPath = findMouseEventDevice() ?: return@Thread
             try {
-                val pb = ProcessBuilder("/system/bin/getevent", "-l")
-                pb.redirectErrorStream(true)
-                val proc = pb.start()
-                geteventProcess = proc
-                val reader = BufferedReader(InputStreamReader(proc.inputStream))
+                FileInputStream(devPath).use { fis ->
+                    // struct input_event trên Android arm64 = 24 bytes (16B timeval + 2B type + 2B code + 4B value)
+                    val buf = ByteArray(24)
+                    val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
 
-                var rightHeld = false
-                var accX = 0f
-                var accY = 0f
-                var pendingDx = 0f
-                var pendingDy = 0f
+                    var rightHeld = false
+                    var accX = 0f
+                    var accY = 0f
+                    var pendingDx = 0f
+                    var pendingDy = 0f
 
-                var line: String? = null
-                while (running && reader.readLine().also { line = it } != null) {
-                    val l = line ?: continue
-                    if (l.contains("BTN_RIGHT")) {
-                        if (l.contains("DOWN")) {
-                            rightHeld = true
-                            accX = 0f
-                            accY = 0f
+                    while (running) {
+                        var readBytes = 0
+                        while (readBytes < 24 && running) {
+                            val r = fis.read(buf, readBytes, 24 - readBytes)
+                            if (r <= 0) break
+                            readBytes += r
+                        }
+                        if (readBytes < 24) break
+
+                        val type = bb.getShort(16).toInt() and 0xFFFF
+                        val code = bb.getShort(18).toInt() and 0xFFFF
+                        val value = bb.getInt(20)
+
+                        if (type == 1 && code == 273) { // EV_KEY, BTN_RIGHT (0x111 = 273)
+                            if (value == 1) {
+                                rightHeld = true
+                                accX = 0f
+                                accY = 0f
+                                pendingDx = 0f
+                                pendingDy = 0f
+                            } else if (value == 0) {
+                                rightHeld = false
+                                accX = 0f
+                                accY = 0f
+                            }
+                        } else if (rightHeld && type == 2) { // EV_REL
+                            if (code == 0) pendingDx += value.toFloat() // REL_X
+                            else if (code == 1) pendingDy += value.toFloat() // REL_Y
+                        } else if (rightHeld && type == 0 && code == 0) { // EV_SYN, SYN_REPORT
+                            accX += pendingDx
+                            accY += pendingDy
                             pendingDx = 0f
                             pendingDy = 0f
-                        } else if (l.contains("UP")) {
-                            rightHeld = false
-                            accX = 0f
-                            accY = 0f
-                        }
-                    } else if (rightHeld && l.contains("EV_REL")) {
-                        val parts = l.trim().split(Regex(" +"))
-                        if (parts.size >= 4) {
-                            val code = parts[parts.size - 2]
-                            val hexVal = parts[parts.size - 1]
-                            val delta = try {
-                                java.lang.Long.parseLong(hexVal, 16).toInt().toFloat()
-                            } catch (e: Exception) {
-                                0f
-                            }
-                            if (code == "REL_X") pendingDx += delta
-                            else if (code == "REL_Y") pendingDy += delta
-                        }
-                    } else if (rightHeld && l.contains("SYN_REPORT")) {
-                        accX += pendingDx
-                        accY += pendingDy
-                        pendingDx = 0f
-                        pendingDy = 0f
 
-                        if (hypot(accX, accY) > this.maxRadius) {
-                            warpMouseBackToCenter()
-                            accX = 0f
-                            accY = 0f
+                            if (hypot(accX, accY) > this.maxRadius) {
+                                warpMouseBackToCenter()
+                                accX = 0f
+                                accY = 0f
+                            }
                         }
                     }
                 }
@@ -128,10 +182,6 @@ class MouseUserService : IMouseBridge.Stub() {
 
     override fun stopMonitor() {
         running = false
-        try {
-            geteventProcess?.destroy()
-        } catch (_: Exception) {}
-        geteventProcess = null
         monitorThread = null
     }
 
@@ -181,7 +231,7 @@ class MouseUserService : IMouseBridge.Stub() {
             buttonState,
             1f,
             1f,
-            0,
+            mouseDeviceId,
             0,
             InputDevice.SOURCE_MOUSE,
             0
