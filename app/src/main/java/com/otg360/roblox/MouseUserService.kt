@@ -35,8 +35,9 @@ class MouseUserService : IMouseBridge.Stub() {
     private var mouseDeviceId: Int = 0
 
     init {
-        initInputManager()
-        findMouseDeviceId()
+        try {
+            initInputManager()
+        } catch (_: Throwable) {}
     }
 
     @SuppressLint("PrivateApi")
@@ -112,7 +113,6 @@ class MouseUserService : IMouseBridge.Stub() {
         this.maxRadius = maxRadius
         if (running) return
         running = true
-        findMouseDeviceId()
 
         debugStatus = "Đang tìm chuột..."
         monitorThread = Thread {

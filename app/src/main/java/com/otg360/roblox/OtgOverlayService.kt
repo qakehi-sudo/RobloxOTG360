@@ -281,7 +281,7 @@ class OtgOverlayService : Service() {
             .daemon(false)
             .processNameSuffix("mouse_service")
             .debuggable(false)
-            .version(1)
+            .version(2)
     }
 
     private val userServiceConnection = object : android.content.ServiceConnection {
